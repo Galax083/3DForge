@@ -1,7 +1,11 @@
 /**
- * Pure TypeScript, zero-dependency PNG Encoder (RGBA8 -> PNG Uint8Array).
- * Works identically in Node.js (API/CLI) and Browser (Canvas-free deterministic output).
+ * Isomorphic PNG Encoder (RGBA8 -> PNG Uint8Array) with real zlib level-9 compression,
+ * automatic RGB colorType=2 for opaque images, and adaptive per-row PNG filtering.
+ *
+ * - Node.js (>= 20.16): uses built-in `node:zlib` via `process.getBuiltinModule` (C speed).
+ * - Browser / older Node: falls back to pure-JS `fflate.zlibSync`.
  */
+import { zlibSync } from 'fflate';
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -21,17 +25,6 @@ function crc32(bytes: Uint8Array): number {
     c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   }
   return (c ^ 0xffffffff) >>> 0;
-}
-
-function adler32(bytes: Uint8Array): number {
-  let a = 1;
-  let b = 0;
-  const MOD = 65521;
-  for (let i = 0; i < bytes.length; i++) {
-    a = (a + bytes[i]) % MOD;
-    b = (b + a) % MOD;
-  }
-  return ((b << 16) | a) >>> 0;
 }
 
 function writeU32BE(buf: Uint8Array, offset: number, val: number): void {
@@ -54,49 +47,110 @@ function makeChunk(type: string, data: Uint8Array): Uint8Array {
   return chunk;
 }
 
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function deflateZlibLevel9(data: Uint8Array): Uint8Array {
+  try {
+    const proc = (globalThis as unknown as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
+    const nodeZlib = proc?.getBuiltinModule?.('node:zlib') as
+      | { deflateSync?: (buf: Uint8Array, opts: { level: number }) => Uint8Array }
+      | undefined;
+    if (typeof nodeZlib?.deflateSync === 'function') {
+      const out = nodeZlib.deflateSync(data, { level: 9 });
+      return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    }
+  } catch {
+    // Fallback to pure-JS fflate below
+  }
+  return zlibSync(data, { level: 9 });
+}
+
+function isOpaqueRgba(rgba: Uint8Array): boolean {
+  for (let i = 3; i < rgba.length; i += 4) {
+    if (rgba[i] !== 255) return false;
+  }
+  return true;
+}
+
 /**
- * Encodes raw RGBA bytes (width * height * 4) into a valid PNG binary buffer
- * using RFC 1950 zlib stored blocks (100% standard, fast, deterministic, zero dependencies).
+ * Encodes raw RGBA8 bytes (width * height * 4) into a compressed PNG binary buffer.
+ * Automatically strips the alpha channel (colorType=2, RGB) when all pixels are opaque,
+ * applies adaptive row filtering (None/Sub/Up/Avg/Paeth), and compresses with zlib level 9.
  */
 export function encodeRGBAtoPNG(width: number, height: number, rgba: Uint8Array): Uint8Array {
-  const stride = width * 4;
-  const rawScanlines = new Uint8Array(height * (stride + 1));
+  const opaque = isOpaqueRgba(rgba);
+  const bpp = opaque ? 3 : 4;
+  const colorType = opaque ? 2 : 6;
+  const stride = width * bpp;
+
+  const pixels = opaque ? new Uint8Array(width * height * 3) : rgba;
+  if (opaque) {
+    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+      pixels[j] = rgba[i];
+      pixels[j + 1] = rgba[i + 1];
+      pixels[j + 2] = rgba[i + 2];
+    }
+  }
+
+  const filtered = new Uint8Array(height * (stride + 1));
+  const candidates: Uint8Array[] = [
+    new Uint8Array(stride),
+    new Uint8Array(stride),
+    new Uint8Array(stride),
+    new Uint8Array(stride),
+    new Uint8Array(stride),
+  ];
+
   for (let y = 0; y < height; y++) {
+    const rowOff = y * stride;
+    const prevOff = (y - 1) * stride;
+    let bestFilter = 0;
+    let bestScore = Infinity;
+
+    for (let f = 0; f < 5; f++) {
+      const buf = candidates[f];
+      let score = 0;
+      for (let x = 0; x < stride; x++) {
+        const cur = pixels[rowOff + x];
+        const left = x >= bpp ? pixels[rowOff + x - bpp] : 0;
+        const up = y > 0 ? pixels[prevOff + x] : 0;
+        const upLeft = y > 0 && x >= bpp ? pixels[prevOff + x - bpp] : 0;
+        let pred = 0;
+        if (f === 1) pred = left;
+        else if (f === 2) pred = up;
+        else if (f === 3) pred = (left + up) >> 1;
+        else if (f === 4) pred = paethPredictor(left, up, upLeft);
+        const val = (cur - pred) & 0xff;
+        buf[x] = val;
+        score += val < 128 ? val : 256 - val;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestFilter = f;
+      }
+    }
+
     const dst = y * (stride + 1);
-    rawScanlines[dst] = 0; // Filter type 0 (None)
-    rawScanlines.set(rgba.subarray(y * stride, (y + 1) * stride), dst + 1);
+    filtered[dst] = bestFilter;
+    filtered.set(candidates[bestFilter], dst + 1);
   }
 
-  // Wrap rawScanlines in RFC 1950 zlib stream with 65535-byte stored DEFLATE blocks
-  const maxBlock = 65535;
-  const blockCount = Math.max(1, Math.ceil(rawScanlines.length / maxBlock));
-  const zlibOut = new Uint8Array(2 + rawScanlines.length + blockCount * 5 + 4);
-  zlibOut[0] = 0x78; // CMF: Deflate, 32K window
-  zlibOut[1] = 0x01; // FLG: No dict, fastest
-
-  let offset = 2;
-  for (let i = 0; i < blockCount; i++) {
-    const start = i * maxBlock;
-    const len = Math.min(maxBlock, rawScanlines.length - start);
-    const isLast = i === blockCount - 1 ? 1 : 0;
-    zlibOut[offset++] = isLast; // BFINAL | BTYPE=00 (stored)
-    zlibOut[offset++] = len & 0xff;
-    zlibOut[offset++] = (len >>> 8) & 0xff;
-    const nlen = ~len & 0xffff;
-    zlibOut[offset++] = nlen & 0xff;
-    zlibOut[offset++] = (nlen >>> 8) & 0xff;
-    zlibOut.set(rawScanlines.subarray(start, start + len), offset);
-    offset += len;
-  }
-  writeU32BE(zlibOut, offset, adler32(rawScanlines));
-
+  const zlibOut = deflateZlibLevel9(filtered);
   const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
   const ihdrData = new Uint8Array(13);
   writeU32BE(ihdrData, 0, width);
   writeU32BE(ihdrData, 4, height);
   ihdrData[8] = 8; // bit depth
-  ihdrData[9] = 6; // color type RGBA
+  ihdrData[9] = colorType; // 2 = RGB, 6 = RGBA
   ihdrData[10] = 0; // compression
   ihdrData[11] = 0; // filter
   ihdrData[12] = 0; // interlace

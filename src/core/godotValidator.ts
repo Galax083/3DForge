@@ -47,10 +47,24 @@ export interface GodotAuditReport {
   errors: AuditFinding[];
 }
 
+export const CATEGORY_TRIANGLE_BUDGETS: Record<string, { green: number; yellow: number }> = {
+  prop: { green: 2500, yellow: 5000 },
+  environment: { green: 4000, yellow: 8000 },
+  character: { green: 10000, yellow: 15000 },
+  creature: { green: 10000, yellow: 15000 },
+};
+
+function getCategoryFromArchetype(archetype: AssetBlueprint['archetype']): 'prop' | 'environment' | 'character' | 'creature' {
+  if (archetype === 'humanoid_modular') return 'character';
+  if (archetype === 'creature_modular') return 'creature';
+  if (archetype === 'environment_procedural') return 'environment';
+  return 'prop';
+}
+
 export const DEFAULT_TRIANGLE_BUDGETS: Record<DetailLevel, number> = {
-  low_poly: 4800,
-  stylized: 18000,
-  mid_poly: 45000,
+  low_poly: 2500,
+  stylized: 10000,
+  mid_poly: 15000,
 };
 
 export function auditAssetForGodot(
@@ -131,8 +145,12 @@ export function auditAssetForGodot(
     });
   }
 
-  // 4. Triangle budget check
-  const budget = blueprint.godot.triangleBudget ?? DEFAULT_TRIANGLE_BUDGETS[blueprint.detailLevel];
+  // 4. Category-calibrated Triangle budget check
+  const category = getCategoryFromArchetype(blueprint.archetype);
+  const catBudget = CATEGORY_TRIANGLE_BUDGETS[category];
+  const greenLimit = blueprint.godot.triangleBudget ?? catBudget.green;
+  const yellowLimit = blueprint.godot.triangleBudget ? Math.round(blueprint.godot.triangleBudget * 1.5) : catBudget.yellow;
+
   if (metrics.triangleCount === 0) {
     pushFinding({
       code: 'EMPTY_MESH',
@@ -141,20 +159,51 @@ export function auditAssetForGodot(
       messageIt: 'Il Blueprint non ha prodotto alcuna geometria visibile.',
       suggestedFix: 'Usa un archetipo parametrico oppure aggiungi almeno una parte in parts[].',
     });
-  } else if (metrics.triangleCount > budget * 1.35) {
+  } else if (metrics.triangleCount > yellowLimit) {
     pushFinding({
       code: 'POLY_BUDGET_HIGH',
       severity: 'warning',
-      titleIt: 'Troppi poligoni per questo livello di dettaglio',
-      messageIt: `Il modello ha ${metrics.triangleCount.toLocaleString('it-IT')} triangoli (budget consigliato per "${blueprint.detailLevel}": ${budget.toLocaleString('it-IT')}). Potrebbe pesare se usato in grandi quantità.`,
-      suggestedFix: 'Abbassa detailLevel a "low_poly" o "stylized" oppure aumenta godot.triangleBudget.',
+      titleIt: `Budget poligonale superato (${category})`,
+      messageIt: `Il modello ha ${metrics.triangleCount.toLocaleString('it-IT')} triangoli (green <= ${greenLimit.toLocaleString('it-IT')}, yellow <= ${yellowLimit.toLocaleString('it-IT')}).`,
+      suggestedFix: 'Abbassa detailLevel a "low_poly" o "stylized" oppure riduci le suddivisioni.',
+    });
+  } else if (metrics.triangleCount > greenLimit) {
+    pushFinding({
+      code: 'POLY_BUDGET_YELLOW',
+      severity: 'warning',
+      titleIt: `Poligoni in fascia gialla (${category})`,
+      messageIt: `Il modello ha ${metrics.triangleCount.toLocaleString('it-IT')} triangoli (target green <= ${greenLimit.toLocaleString('it-IT')}, max yellow <= ${yellowLimit.toLocaleString('it-IT')}).`,
     });
   } else {
     pushFinding({
       code: 'POLY_BUDGET_OK',
       severity: 'ok',
-      titleIt: 'Budget poligonale equilibrato',
-      messageIt: `${metrics.triangleCount.toLocaleString('it-IT')} triangoli entro il limite di ${budget.toLocaleString('it-IT')} per "${blueprint.detailLevel}".`,
+      titleIt: `Budget poligonale ottimale (${category})`,
+      messageIt: `${metrics.triangleCount.toLocaleString('it-IT')} triangoli entro il limite green di ${greenLimit.toLocaleString('it-IT')}.`,
+    });
+  }
+
+  // 4b. Mesh & Skin count warnings (Godot 4.8 draw-call hygiene)
+  let meshCount = 0;
+  let skinCount = 0;
+  rootGroup.traverse((obj) => {
+    if (obj instanceof THREE.SkinnedMesh) skinCount++;
+    if (obj instanceof THREE.Mesh && !obj.userData.isGodotCollider && !obj.userData.isGodotGuide) meshCount++;
+  });
+  if (skinCount > 1) {
+    pushFinding({
+      code: 'MULTIPLE_SKINS_WARN',
+      severity: 'warning',
+      titleIt: `Skin multiple rilevate (${skinCount})`,
+      messageIt: `Trovati ${skinCount} SkinnedMesh separati; per prestazioni ottimali in Godot usa 1 solo SkinnedMesh multi-gruppo.`,
+    });
+  }
+  if (meshCount > 12) {
+    pushFinding({
+      code: 'HIGH_MESH_COUNT_WARN',
+      severity: 'warning',
+      titleIt: `Numero elevato di mesh (${meshCount})`,
+      messageIt: `Il modello contiene ${meshCount} mesh separate (> 12). Unisci le parti per materiale per ridurre i draw call.`,
     });
   }
 
@@ -234,6 +283,7 @@ export function auditAssetForGodot(
   }
 
   // 6. Colliders & Sockets status
+  const isCharacterLike = blueprint.archetype === 'humanoid_modular' || blueprint.archetype === 'creature_modular';
   if (blueprint.godot.colliderMode !== 'none' && metrics.colliders.length > 0) {
     pushFinding({
       code: 'GODOT_COLLIDER_OK',
@@ -241,13 +291,27 @@ export function auditAssetForGodot(
       titleIt: `Collider nativo Godot (${blueprint.godot.colliderSuffix})`,
       messageIt: `Nodo "${metrics.colliders[0]}" incluso per la creazione automatica della collisione all'importazione in Godot 4.8.`,
     });
+  } else if (blueprint.godot.colliderMode === 'none' && blueprint.godot.externalCollider) {
+    pushFinding({
+      code: 'PROP_COLLIDER_DELEGATED_OK',
+      severity: 'ok',
+      titleIt: 'Collider delegato al prefab Godot',
+      messageIt: 'colliderMode="none" con externalCollider=true: la collisione è gestita da StaticBody3D/RigidBody3D in Godot.',
+    });
+  } else if (blueprint.godot.colliderMode === 'none' && isCharacterLike) {
+    pushFinding({
+      code: 'CHARACTER_NO_COLLIDER_OK',
+      severity: 'ok',
+      titleIt: 'Nessun StaticBody3D sul personaggio',
+      messageIt: 'Default corretto per CharacterBody3D in Godot 4.8 (la capsule collider è definita nella scena Godot).',
+    });
   } else {
     pushFinding({
       code: 'NO_COLLIDER',
       severity: 'warning',
       titleIt: 'Nessun collider automatico incluso',
       messageIt: 'Il file .glb non include nodi con suffisso -col/-convcol. In Godot dovrai aggiungere una CollisionShape3D a mano.',
-      suggestedFix: 'Imposta godot.colliderMode su "convex" o "box".',
+      suggestedFix: 'Imposta godot.colliderMode su "convex"/"box" oppure godot.externalCollider su true.',
     });
   }
 

@@ -66,9 +66,10 @@ export const PRESET_BLUEPRINTS: readonly PresetEntry[] = [
         { name: 'hit_react', preset: 'hit_react', duration: 0.6, frequency: 1.0, amplitude: 1.05, weight: 1.0, secondaryIntensity: 1.0, loop: false },
       ],
       godot: {
-        colliderMode: 'convex',
+        colliderMode: 'none',
         colliderSuffix: '-convcol',
-        generateGuidesNoimp: true,
+        externalCollider: false,
+        generateGuidesNoimp: false,
         forwardAxis: '-Z',
         originAtFloor: true,
       },
@@ -126,9 +127,10 @@ export const PRESET_BLUEPRINTS: readonly PresetEntry[] = [
         { name: 'hit_react', preset: 'hit_react', duration: 0.58, frequency: 1.0, amplitude: 1.0, weight: 1.0, secondaryIntensity: 1.1, loop: false },
       ],
       godot: {
-        colliderMode: 'convex',
+        colliderMode: 'none',
         colliderSuffix: '-convcol',
-        generateGuidesNoimp: true,
+        externalCollider: false,
+        generateGuidesNoimp: false,
         forwardAxis: '-Z',
         originAtFloor: true,
       },
@@ -183,6 +185,7 @@ export const PRESET_BLUEPRINTS: readonly PresetEntry[] = [
       godot: {
         colliderMode: 'convex',
         colliderSuffix: '-col',
+        externalCollider: false,
         generateGuidesNoimp: false,
         forwardAxis: '-Z',
         originAtFloor: true,
@@ -239,6 +242,7 @@ export const PRESET_BLUEPRINTS: readonly PresetEntry[] = [
       godot: {
         colliderMode: 'box',
         colliderSuffix: '-colonly',
+        externalCollider: false,
         generateGuidesNoimp: false,
         forwardAxis: '-Z',
         originAtFloor: true,
@@ -294,6 +298,7 @@ export const PRESET_BLUEPRINTS: readonly PresetEntry[] = [
       godot: {
         colliderMode: 'convex',
         colliderSuffix: '-convcol',
+        externalCollider: false,
         generateGuidesNoimp: false,
         forwardAxis: '-Z',
         originAtFloor: true,

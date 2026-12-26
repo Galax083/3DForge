@@ -1,4 +1,5 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ quiet: true });
 import express from 'express';
 import { pathToFileURL } from 'node:url';
 import { getGodotProjectDir } from './assetStore';
@@ -53,7 +54,7 @@ const isDirectExecution =
 
 if (isDirectExecution) {
   const port = Number(process.env.API_PORT || process.env.PORT) || 3000;
-  const host = process.env.API_HOST?.trim() || '127.0.0.1';
+  const host = process.env.API_HOST?.trim() || process.env.HOST?.trim() || '127.0.0.1';
   const app = createStandaloneApiApp();
   app.listen(port, host, () => {
     console.log(

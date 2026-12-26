@@ -288,8 +288,11 @@ export async function exportCompiledAssetToGLB(
     map: THREE.Texture | null;
     roughnessMap: THREE.Texture | null;
     metalnessMap: THREE.Texture | null;
+    aoMap: THREE.Texture | null;
     normalMap: THREE.Texture | null;
     emissiveMap: THREE.Texture | null;
+    ormRaw: unknown;
+    occlusionRaw: unknown;
   }> = [];
 
   const detachedDebugViz: Array<{
@@ -343,11 +346,17 @@ export async function exportCompiledAssetToGLB(
               map: m.map,
               roughnessMap: m.roughnessMap,
               metalnessMap: m.metalnessMap,
+              aoMap: m.aoMap,
               normalMap: m.normalMap,
               emissiveMap: m.emissiveMap,
+              ormRaw: m.userData.ormRaw,
+              occlusionRaw: m.userData.occlusionRaw,
             });
             if (includeTextures) {
               const albRaw = m.map?.userData?.rawImage as RawTextureBuffer | undefined;
+              const ormRawBuf = (m.userData?.ormRaw ?? m.roughnessMap?.userData?.rawImage) as
+                | RawTextureBuffer
+                | undefined;
               const roughRaw = m.roughnessMap?.userData?.rawImage as RawTextureBuffer | undefined;
               const metalRaw = m.metalnessMap?.userData?.rawImage as RawTextureBuffer | undefined;
               const normRaw = m.normalMap?.userData?.rawImage as RawTextureBuffer | undefined;
@@ -361,7 +370,14 @@ export async function exportCompiledAssetToGLB(
                   png: encodeRGBAtoPNG(albRaw.width, albRaw.height, albRaw.data),
                 });
               }
-              if (roughRaw && metalRaw) {
+              if (ormRawBuf && m.userData?.ormRaw) {
+                pngEmbeds.push({
+                  materialName: m.name,
+                  slot: 'metallicRoughnessTexture',
+                  png: encodeRGBAtoPNG(ormRawBuf.width, ormRawBuf.height, ormRawBuf.data),
+                  hasOcclusionInRed: true,
+                });
+              } else if (roughRaw && metalRaw) {
                 pngEmbeds.push({
                   materialName: m.name,
                   slot: 'metallicRoughnessTexture',
@@ -385,9 +401,13 @@ export async function exportCompiledAssetToGLB(
                 });
               }
             }
+            // Prevent GLTFExporter from serializing raw Uint8Array buffers into gltf.materials[].extras
+            delete m.userData.ormRaw;
+            delete m.userData.occlusionRaw;
             m.map = null;
             m.roughnessMap = null;
             m.metalnessMap = null;
+            m.aoMap = null;
             m.normalMap = null;
             m.emissiveMap = null;
           }
@@ -419,13 +439,16 @@ export async function exportCompiledAssetToGLB(
       );
     });
   } finally {
-    // Restore original DataTextures on the live scene materials
+    // Restore original DataTextures & userData on the live scene materials
     for (const saved of detachedMaps) {
       saved.mat.map = saved.map;
       saved.mat.roughnessMap = saved.roughnessMap;
       saved.mat.metalnessMap = saved.metalnessMap;
+      saved.mat.aoMap = saved.aoMap;
       saved.mat.normalMap = saved.normalMap;
       saved.mat.emissiveMap = saved.emissiveMap;
+      if (saved.ormRaw !== undefined) saved.mat.userData.ormRaw = saved.ormRaw;
+      if (saved.occlusionRaw !== undefined) saved.mat.userData.occlusionRaw = saved.occlusionRaw;
     }
     // Restore any Viewport3D debug socket markers
     for (const item of detachedDebugViz) {

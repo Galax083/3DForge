@@ -384,8 +384,51 @@ export function createLatheProfileGeometry(
     geo.index.needsUpdate = true;
   }
 
-  geo.computeVertexNormals();
-  return ensureCleanGeometry(geo);
+  // Add split-normal / crease angle pass (45 deg) so cylindrical sides stay smooth while flat caps stay crisp
+  const nonIndexed = geo.toNonIndexed();
+  const niPos = nonIndexed.getAttribute('position');
+  const niUv = nonIndexed.getAttribute('uv');
+  const niNorm = nonIndexed.getAttribute('normal');
+  const outNormals = new Float32Array(niPos.count * 3);
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const fNorm = new THREE.Vector3();
+  const sNorm = new THREE.Vector3();
+  const creaseCos = Math.cos((45 * Math.PI) / 180);
+
+  for (let i = 0; i < niPos.count; i += 3) {
+    vA.fromBufferAttribute(niPos, i);
+    vB.fromBufferAttribute(niPos, i + 1);
+    vC.fromBufferAttribute(niPos, i + 2);
+    e1.subVectors(vB, vA);
+    e2.subVectors(vC, vA);
+    fNorm.crossVectors(e1, e2);
+    if (fNorm.lengthSq() > 1e-12) fNorm.normalize();
+    else fNorm.set(0, 1, 0);
+
+    for (let k = 0; k < 3; k++) {
+      const vi = i + k;
+      if (niNorm) {
+        sNorm.fromBufferAttribute(niNorm, vi).normalize();
+        if (sNorm.dot(fNorm) >= creaseCos) {
+          outNormals[vi * 3] = sNorm.x;
+          outNormals[vi * 3 + 1] = sNorm.y;
+          outNormals[vi * 3 + 2] = sNorm.z;
+          continue;
+        }
+      }
+      outNormals[vi * 3] = fNorm.x;
+      outNormals[vi * 3 + 1] = fNorm.y;
+      outNormals[vi * 3 + 2] = fNorm.z;
+    }
+  }
+  nonIndexed.setAttribute('normal', new THREE.BufferAttribute(outNormals, 3));
+  if (niUv) nonIndexed.setAttribute('uv2', new THREE.BufferAttribute((niUv.array as Float32Array).slice(), 2));
+  geo.dispose();
+  return ensureCleanGeometry(nonIndexed);
 }
 
 /** Extrudes an arbitrary 2D polygon into a centered beveled 3D mesh with coherent metric UVs. */
@@ -634,8 +677,51 @@ export function createSplineTubeGeometry(
     geo.index.needsUpdate = true;
   }
 
-  geo.computeVertexNormals();
-  return ensureCleanGeometry(geo);
+  // Add split-normal / crease angle pass (45 deg) so cylindrical sides stay smooth while flat caps stay crisp
+  const nonIndexed = geo.toNonIndexed();
+  const niPos = nonIndexed.getAttribute('position');
+  const niUv = nonIndexed.getAttribute('uv');
+  const niNorm = nonIndexed.getAttribute('normal');
+  const outNormals = new Float32Array(niPos.count * 3);
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const fNorm = new THREE.Vector3();
+  const sNorm = new THREE.Vector3();
+  const creaseCos = Math.cos((45 * Math.PI) / 180);
+
+  for (let i = 0; i < niPos.count; i += 3) {
+    vA.fromBufferAttribute(niPos, i);
+    vB.fromBufferAttribute(niPos, i + 1);
+    vC.fromBufferAttribute(niPos, i + 2);
+    e1.subVectors(vB, vA);
+    e2.subVectors(vC, vA);
+    fNorm.crossVectors(e1, e2);
+    if (fNorm.lengthSq() > 1e-12) fNorm.normalize();
+    else fNorm.set(0, 1, 0);
+
+    for (let k = 0; k < 3; k++) {
+      const vi = i + k;
+      if (niNorm) {
+        sNorm.fromBufferAttribute(niNorm, vi).normalize();
+        if (sNorm.dot(fNorm) >= creaseCos) {
+          outNormals[vi * 3] = sNorm.x;
+          outNormals[vi * 3 + 1] = sNorm.y;
+          outNormals[vi * 3 + 2] = sNorm.z;
+          continue;
+        }
+      }
+      outNormals[vi * 3] = fNorm.x;
+      outNormals[vi * 3 + 1] = fNorm.y;
+      outNormals[vi * 3 + 2] = fNorm.z;
+    }
+  }
+  nonIndexed.setAttribute('normal', new THREE.BufferAttribute(outNormals, 3));
+  if (niUv) nonIndexed.setAttribute('uv2', new THREE.BufferAttribute((niUv.array as Float32Array).slice(), 2));
+  geo.dispose();
+  return ensureCleanGeometry(nonIndexed);
 }
 
 /** Builds a primitive from Blueprint declarative parameters. */

@@ -211,6 +211,24 @@ function extractSceneTriangles(rootGroup: THREE.Group): RasterTriangle[] {
 
     const idx = geo.index;
     const triCount = idx ? idx.count / 3 : pos.count / 3;
+    const matArray = Array.isArray(obj.material) ? obj.material : null;
+    const groups = geo.groups && geo.groups.length > 0 ? geo.groups : null;
+
+    const getMatInfoForIndex = (indexOffset: number): { color: [number, number, number]; emissive: boolean } => {
+      if (matArray && groups) {
+        for (const g of groups) {
+          if (indexOffset >= g.start && indexOffset < g.start + g.count) {
+            const gm = matArray[g.materialIndex ?? 0];
+            return {
+              color: hexToRgb255(gm?.userData?.previewColor ?? '#8c96a6'),
+              emissive: Boolean(gm?.userData?.previewEmissive),
+            };
+          }
+        }
+      }
+      return { color, emissive: isEmissive };
+    };
+
     for (let t = 0; t < triCount; t++) {
       const i0 = idx ? idx.getX(t * 3) : t * 3;
       const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
@@ -226,7 +244,8 @@ function extractSceneTriangles(rootGroup: THREE.Group): RasterTriangle[] {
       if (normal.lengthSq() < 1e-10) continue;
       normal.normalize();
 
-      triangles.push({ a, b, c, normal, color, emissive: isEmissive });
+      const info = getMatInfoForIndex(t * 3);
+      triangles.push({ a, b, c, normal, color: info.color, emissive: info.emissive });
     }
   });
 

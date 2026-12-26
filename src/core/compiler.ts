@@ -105,10 +105,11 @@ export function compileBlueprint(rawBlueprint: AssetBlueprint): CompiledAsset {
 
   // 3. Build procedural PBR material library only for referenced material slots
   const neededMaterialKeys = new Set<string>(built.parts.map((part) => part.materialKey));
+  const resolvedTexSize = bp.textureSize ?? bp.textureResolution;
   const materials = buildMaterialLibrary(
     bp.palette,
     bp.primaryMaterialPattern,
-    bp.textureResolution,
+    resolvedTexSize,
     bp.materials,
     bp.seed,
     neededMaterialKeys
@@ -124,11 +125,129 @@ export function compileBlueprint(rawBlueprint: AssetBlueprint): CompiledAsset {
     rootGroup.add(builtSkeleton.rootBone);
   }
 
-  // 5. Create Meshes or SkinnedMeshes bound to skeleton
+  // Helper to merge multiple BufferGeometries into a single multi-group BufferGeometry
+  const mergeGeometriesWithGroups = (
+    items: Array<{ geo: THREE.BufferGeometry; matIndex: number }>,
+    includeSkinning: boolean
+  ): THREE.BufferGeometry => {
+    let totalVerts = 0;
+    let totalIndices = 0;
+    for (const item of items) {
+      const p = item.geo.getAttribute('position');
+      totalVerts += p.count;
+      totalIndices += item.geo.index ? item.geo.index.count : p.count;
+    }
+
+    const posArr = new Float32Array(totalVerts * 3);
+    const normArr = new Float32Array(totalVerts * 3);
+    const uvArr = new Float32Array(totalVerts * 2);
+    const skinIdxArr = includeSkinning ? new Uint16Array(totalVerts * 4) : null;
+    const skinWgtArr = includeSkinning ? new Float32Array(totalVerts * 4) : null;
+    const idxArr = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+    const merged = new THREE.BufferGeometry();
+    let vOff = 0;
+    let iOff = 0;
+
+    // Group sequentially by material index for cleaner draw-call groups
+    const sorted = [...items].sort((a, b) => a.matIndex - b.matIndex);
+    let curMat = -1;
+    let curStart = 0;
+    let curCount = 0;
+
+    for (const item of sorted) {
+      const g = item.geo;
+      const p = g.getAttribute('position');
+      const n = g.getAttribute('normal');
+      const u = g.getAttribute('uv');
+      const si = includeSkinning ? g.getAttribute('skinIndex') : null;
+      const sw = includeSkinning ? g.getAttribute('skinWeight') : null;
+      const vCount = p.count;
+
+      for (let i = 0; i < vCount; i++) {
+        const dst3 = (vOff + i) * 3;
+        const dst2 = (vOff + i) * 2;
+        posArr[dst3] = p.getX(i);
+        posArr[dst3 + 1] = p.getY(i);
+        posArr[dst3 + 2] = p.getZ(i);
+        if (n) {
+          normArr[dst3] = n.getX(i);
+          normArr[dst3 + 1] = n.getY(i);
+          normArr[dst3 + 2] = n.getZ(i);
+        } else {
+          normArr[dst3 + 1] = 1;
+        }
+        if (u) {
+          uvArr[dst2] = u.getX(i);
+          uvArr[dst2 + 1] = u.getY(i);
+        }
+        if (skinIdxArr && skinWgtArr && si && sw) {
+          const dst4 = (vOff + i) * 4;
+          skinIdxArr[dst4] = si.getX(i);
+          skinIdxArr[dst4 + 1] = si.getY(i);
+          skinIdxArr[dst4 + 2] = si.getZ(i);
+          skinIdxArr[dst4 + 3] = si.getW(i);
+          skinWgtArr[dst4] = sw.getX(i);
+          skinWgtArr[dst4 + 1] = sw.getY(i);
+          skinWgtArr[dst4 + 2] = sw.getZ(i);
+          skinWgtArr[dst4 + 3] = sw.getW(i);
+        }
+      }
+
+      const gi = g.index;
+      const gIdxCount = gi ? gi.count : vCount;
+      if (item.matIndex !== curMat) {
+        if (curMat >= 0 && curCount > 0) {
+          merged.addGroup(curStart, curCount, curMat);
+        }
+        curMat = item.matIndex;
+        curStart = iOff;
+        curCount = 0;
+      }
+
+      if (gi) {
+        for (let k = 0; k < gi.count; k++) {
+          idxArr[iOff + k] = gi.getX(k) + vOff;
+        }
+      } else {
+        for (let k = 0; k < vCount; k++) {
+          idxArr[iOff + k] = k + vOff;
+        }
+      }
+      curCount += gIdxCount;
+      vOff += vCount;
+      iOff += gIdxCount;
+      g.dispose();
+    }
+    if (curMat >= 0 && curCount > 0) {
+      merged.addGroup(curStart, curCount, curMat);
+    }
+
+    merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+    merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+    merged.setAttribute('uv2', new THREE.BufferAttribute(uvArr.slice(), 2));
+    if (skinIdxArr && skinWgtArr) {
+      merged.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIdxArr, 4));
+      merged.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWgtArr, 4));
+    }
+    merged.setIndex(new THREE.BufferAttribute(idxArr, 1));
+    merged.computeBoundingBox();
+    merged.computeBoundingSphere();
+    return merged;
+  };
+
+  // 5. Create Single-Skin multi-group SkinnedMesh (characters/creatures) or merged-by-material Meshes (props/env)
   const usedMaterials = new Set<string>();
   const finalBounds = new THREE.Box3();
   let triangleCount = 0;
   let vertexCount = 0;
+
+  const riggedItems: Array<{ geo: THREE.BufferGeometry; matIndex: number }> = [];
+  const riggedMatList: THREE.MeshStandardMaterial[] = [];
+  const riggedMatMap = new Map<string, number>();
+
+  const staticByMat = new Map<string, { matBundle: GeneratedMaterialBundle; geos: THREE.BufferGeometry[] }>();
 
   for (const part of built.parts) {
     const matBundle = materials.get(part.materialKey) ?? materials.get('primary')!;
@@ -149,19 +268,49 @@ export function compileBlueprint(rawBlueprint: AssetBlueprint): CompiledAsset {
         bp.rig.skinningMode,
         part.boneName
       );
-      const skinnedMesh = new THREE.SkinnedMesh(skinnedGeo, matBundle.material);
-      skinnedMesh.name = part.name;
-      skinnedMesh.castShadow = true;
-      skinnedMesh.receiveShadow = true;
-      skinnedMesh.bind(builtSkeleton.skeleton);
-      rootGroup.add(skinnedMesh);
-    } else {
+      if (!riggedMatMap.has(matBundle.name)) {
+        riggedMatMap.set(matBundle.name, riggedMatList.length);
+        riggedMatList.push(matBundle.material);
+      }
+      riggedItems.push({ geo: skinnedGeo, matIndex: riggedMatMap.get(matBundle.name)! });
+    } else if (part.godotSuffix) {
       const mesh = new THREE.Mesh(part.geometry, matBundle.material);
       mesh.name = part.name;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       rootGroup.add(mesh);
+    } else {
+      let bucket = staticByMat.get(matBundle.name);
+      if (!bucket) {
+        bucket = { matBundle, geos: [] };
+        staticByMat.set(matBundle.name, bucket);
+      }
+      bucket.geos.push(part.geometry);
     }
+  }
+
+  if (riggedItems.length > 0 && builtSkeleton) {
+    const mergedSkinnedGeo = mergeGeometriesWithGroups(riggedItems, true);
+    const matOrArray: THREE.Material | THREE.Material[] =
+      riggedMatList.length === 1 ? riggedMatList[0] : riggedMatList;
+    const skinnedMesh = new THREE.SkinnedMesh(mergedSkinnedGeo, matOrArray);
+    skinnedMesh.name = `${assetSlug}_mesh`;
+    skinnedMesh.castShadow = true;
+    skinnedMesh.receiveShadow = true;
+    skinnedMesh.bind(builtSkeleton.skeleton);
+    rootGroup.add(skinnedMesh);
+  }
+
+  for (const [matName, bucket] of staticByMat.entries()) {
+    const mergedStaticGeo = mergeGeometriesWithGroups(
+      bucket.geos.map((g) => ({ geo: g, matIndex: 0 })),
+      false
+    );
+    const mesh = new THREE.Mesh(mergedStaticGeo, bucket.matBundle.material);
+    mesh.name = `${assetSlug}_${matName}`;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    rootGroup.add(mesh);
   }
 
   // 6. Attach Godot Sockets & Import-Suffix Colliders / Guides

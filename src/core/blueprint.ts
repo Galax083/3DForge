@@ -217,6 +217,7 @@ export type AnimationSpec = z.infer<typeof AnimationSpecSchema>;
 export const GodotOptionsSchema = z.object({
   colliderMode: z.enum(['none', 'box', 'convex', 'trimesh']).default('convex'),
   colliderSuffix: z.enum(['-col', '-convcol', '-colonly']).default('-convcol'),
+  externalCollider: z.boolean().default(false),
   generateGuidesNoimp: z.boolean().default(false),
   forwardAxis: z.literal('-Z').default('-Z'),
   originAtFloor: z.literal(true).default(true),
@@ -306,7 +307,8 @@ export const BlueprintSchema = z.object({
     metal: '#9aa5b4',
   }),
   primaryMaterialPattern: MaterialPatternSchema.default('scifi_panels'),
-  textureResolution: TextureResolutionSchema.default(256),
+  textureResolution: TextureResolutionSchema.default(512),
+  textureSize: TextureResolutionSchema.optional(),
   materials: z.record(z.string(), MaterialSpecSchema).optional(),
   archetypeParams: ArchetypeParamsSchema.default({
     bulk: 1.0,
@@ -329,6 +331,7 @@ export const BlueprintSchema = z.object({
   godot: GodotOptionsSchema.default({
     colliderMode: 'convex',
     colliderSuffix: '-convcol',
+    externalCollider: false,
     generateGuidesNoimp: false,
     forwardAxis: '-Z',
     originAtFloor: true,
@@ -380,7 +383,21 @@ function suggestFixForIssue(issue: z.ZodIssue): string {
 }
 
 export function validateBlueprint(input: unknown): BlueprintValidationResult {
-  const parsed = BlueprintSchema.safeParse(input);
+  const normalized =
+    input && typeof input === 'object' && !Array.isArray(input)
+      ? { ...(input as Record<string, unknown>) }
+      : input;
+  if (normalized && typeof normalized === 'object') {
+    const rec = normalized as Record<string, unknown>;
+    const isChar = rec.archetype === 'humanoid_modular' || rec.archetype === 'creature_modular';
+    if (isChar) {
+      const g = (rec.godot && typeof rec.godot === 'object' ? { ...(rec.godot as Record<string, unknown>) } : {}) as Record<string, unknown>;
+      if (g.colliderMode === undefined) g.colliderMode = 'none';
+      if (g.generateGuidesNoimp === undefined) g.generateGuidesNoimp = false;
+      rec.godot = g;
+    }
+  }
+  const parsed = BlueprintSchema.safeParse(normalized);
   if (parsed.success) {
     // Extra semantic validation: attachTo parentId must exist in parts
     const errors: StructuredValidationError[] = [];

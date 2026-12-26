@@ -1,4 +1,5 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ quiet: true });
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getBlueprintSchemaDocument, validateBlueprint } from '../src/core/blueprint';

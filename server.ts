@@ -1,4 +1,5 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+dotenv.config({ quiet: true });
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { createLocalCorsMiddleware } from './src/api/cors';
 import { createApiV1Router } from './src/api/router';
 
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST?.trim() || '127.0.0.1';
 const isProd = process.env.NODE_ENV === 'production';
 
 async function startServer() {
@@ -48,8 +50,8 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[SlagForge3D] Server listening on http://0.0.0.0:${PORT} (API: /api/v1/openapi.json)`);
+  app.listen(PORT, HOST, () => {
+    console.log(`[SlagForge3D] Server listening on http://${HOST}:${PORT} (API: /api/v1/openapi.json)`);
   });
 }
 

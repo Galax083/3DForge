@@ -27,10 +27,37 @@ export interface GeneratedMaterialBundle {
     albedo: THREE.DataTexture;
     roughness: THREE.DataTexture;
     metalness: THREE.DataTexture;
+    orm: THREE.DataTexture;
     normal: THREE.DataTexture;
     occlusion: THREE.DataTexture;
     emissive?: THREE.DataTexture;
   };
+}
+
+/**
+ * Computes a single tangent-space normal sample using 3x3 Sobel gradients
+ * in OpenGL (+X right, +Y up, +Z out) convention required by glTF 2.0 and Godot 4.8.
+ */
+export function sobelHeightToOpenGLNormal(
+  hTL: number,
+  hT: number,
+  hTR: number,
+  hL: number,
+  hR: number,
+  hBL: number,
+  hB: number,
+  hBR: number,
+  strength: number
+): [number, number, number] {
+  const dx = (hTR + 2 * hR + hBR - (hTL + 2 * hL + hBL)) * strength;
+  const dy = (hBL + 2 * hB + hBR - (hTL + 2 * hT + hTR)) * strength;
+  const dz = 1.0;
+  const invLen = 1 / Math.hypot(dx, dy, dz);
+  return [
+    Math.round((-dx * invLen * 0.5 + 0.5) * 255),
+    Math.round((dy * invLen * 0.5 + 0.5) * 255),
+    Math.round((dz * invLen * 0.5 + 0.5) * 255),
+  ];
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -82,6 +109,7 @@ export function buildProceduralMaterial(
   const albedoData = new Uint8Array(pixelCount * 4);
   const roughData = new Uint8Array(pixelCount * 4);
   const metalData = new Uint8Array(pixelCount * 4);
+  const ormData = new Uint8Array(pixelCount * 4);
   const normalData = new Uint8Array(pixelCount * 4);
   const aoData = new Uint8Array(pixelCount * 4);
 
@@ -371,6 +399,12 @@ export function buildProceduralMaterial(
       aoData[p4 + 2] = aoByte;
       aoData[p4 + 3] = 255;
 
+      // Packed glTF 2.0 ORM texture: R = AO, G = Roughness, B = Metalness
+      ormData[p4] = aoByte;
+      ormData[p4 + 1] = rByte;
+      ormData[p4 + 2] = mByte;
+      ormData[p4 + 3] = 255;
+
       if (emissiveData && emissiveMaskMap) {
         const em = spec.pattern === 'scifi_panels' ? Math.max(0.25, emissiveMaskMap[idx]) : 1.0;
         emissiveData[p4] = Math.round(clamp01(er * em) * 255);
@@ -379,15 +413,13 @@ export function buildProceduralMaterial(
         emissiveData[p4 + 3] = 255;
       }
 
-      // 3x3 Sobel gradient operator -> Tangent-Space Normal Map (glTF / OpenGL convention)
-      const dx = (hTR + 2 * hR + hBR - (hTL + 2 * hL + hBL)) * normalStrength;
-      const dy = (hBL + 2 * hB + hBR - (hTL + 2 * hT + hTR)) * normalStrength;
-      const dz = 1.0;
-      const invLen = 1 / Math.hypot(dx, dy, dz);
-
-      normalData[p4] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
-      normalData[p4 + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
-      normalData[p4 + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      // 3x3 Sobel gradient operator -> Tangent-Space Normal Map (OpenGL +Y up convention)
+      const [nr, ng, nb] = sobelHeightToOpenGLNormal(
+        hTL, hT, hTR, hL, hR, hBL, hB, hBR, normalStrength
+      );
+      normalData[p4] = nr;
+      normalData[p4 + 1] = ng;
+      normalData[p4 + 2] = nb;
       normalData[p4 + 3] = 255;
     }
   }
@@ -395,6 +427,7 @@ export function buildProceduralMaterial(
   const albedo = createDataTexture(albedoData, size, THREE.SRGBColorSpace, spec.tiling);
   const roughness = createDataTexture(roughData, size, THREE.NoColorSpace, spec.tiling);
   const metalness = createDataTexture(metalData, size, THREE.NoColorSpace, spec.tiling);
+  const orm = createDataTexture(ormData, size, THREE.NoColorSpace, spec.tiling);
   const normal = createDataTexture(normalData, size, THREE.NoColorSpace, spec.tiling);
   const occlusion = createDataTexture(aoData, size, THREE.NoColorSpace, spec.tiling);
   const emissive = emissiveData
@@ -405,8 +438,10 @@ export function buildProceduralMaterial(
     name,
     color: new THREE.Color(0xffffff), // Keep white when map is bound so albedo isn't darkened
     map: albedo,
-    roughnessMap: roughness,
-    metalnessMap: metalness,
+    roughnessMap: orm,
+    metalnessMap: orm,
+    aoMap: orm,
+    aoMapIntensity: 0.75,
     normalMap: normal,
     normalScale: new THREE.Vector2(spec.normalStrength, spec.normalStrength),
     roughness: 1.0,
@@ -416,6 +451,7 @@ export function buildProceduralMaterial(
     emissiveIntensity: hasEmissive ? spec.emissiveIntensity : 0,
   });
 
+  material.userData.ormRaw = orm.userData.rawImage;
   material.userData.occlusionRaw = occlusion.userData.rawImage;
   material.userData.previewColor = spec.baseColor;
   material.userData.previewEmissive = hasEmissive ? spec.emissiveColor : null;
@@ -425,7 +461,7 @@ export function buildProceduralMaterial(
   return {
     name,
     material,
-    textures: { albedo, roughness, metalness, normal, occlusion, emissive },
+    textures: { albedo, roughness, metalness, orm, normal, occlusion, emissive },
   };
 }
 
