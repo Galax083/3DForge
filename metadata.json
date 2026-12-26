@@ -1,0 +1,6 @@
+{
+  "name": "SlagForge3D",
+  "description": "Generatore procedurale API-first di modelli 3D, materiali PBR, rig scheletrici e animazioni pronti per Godot 4.8.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
